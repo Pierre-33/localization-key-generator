@@ -12,20 +12,38 @@ namespace Dino.LocalizationKeyGenerator.Editor {
 
         protected override void Initialize() {
             var keyAttr = GetAutoKeyAttribute(Property);
+            var styles = new Styles();
+#if UNITY_6000_7_OR_NEWER
+            if (Property.ValueEntry.TypeOfValue == typeof(Unity.Localization.LocalizedString)) {
+                if (Property.Tree.WeakTargets.Count == 1 && Property.Tree.WeakTargets[0] is Object)
+                    _layout = new FullLayout(Property, keyAttr, new RuntimeTableEditor(Property), styles, DrawDefaultInspector);
+                return;
+            }
+#endif
             var commentAttr = GetAutoCommentAttribute(Property);
             var editor = new PropertyEditor(Property);
-            var styles = new Styles();
-            _layout = keyAttr != null ? (ILayout) new FullLayout(Property, keyAttr, commentAttr, editor, styles, DrawDefaultInspector)
-                                      : new SimplifiedLayout(Property, commentAttr, editor, styles, DrawDefaultInspector);
+            if (keyAttr == null) {
+                _layout = new SimplifiedLayout(Property, commentAttr, editor, styles, DrawDefaultInspector);
+                return;
+            }
+
+            var commentUi = commentAttr == null ? null : new AutoCommentUi(Property, commentAttr, editor, styles);
+            if (commentUi != null) editor.EntryAdded += commentUi.GenerateComment;
+            _layout = new FullLayout(Property, keyAttr, editor, styles, DrawDefaultInspector, commentUi);
         }
 
         public override bool CanDrawProperty(InspectorProperty property) {
+#if UNITY_6000_7_OR_NEWER
+            if (property.ValueEntry?.TypeOfValue == typeof(Unity.Localization.LocalizedString))
+                return GetAutoKeyAttribute(property) != null;
+#endif
             return property.ValueEntry?.TypeOfValue == typeof(LocalizedString) 
                    && (GetAutoKeyAttribute(property) != null || GetAutoCommentAttribute(property) != null);
         }
 
         protected override void DrawPropertyLayout(GUIContent label) {
-            _layout.Draw(label);
+            if (_layout == null) CallNextDrawer(label);
+            else _layout.Draw(label);
         }
 
         private void DrawDefaultInspector(GUIContent label) {
@@ -41,7 +59,7 @@ namespace Dino.LocalizationKeyGenerator.Editor {
         }
 
         public void PopulateGenericMenu(InspectorProperty property, GenericMenu genericMenu) {
-            _layout.PopulateGenericMenu(property, genericMenu);
+            _layout?.PopulateGenericMenu(property, genericMenu);
         }
     }
 }
