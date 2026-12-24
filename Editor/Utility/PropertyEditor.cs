@@ -1,14 +1,18 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Dino.LocalizationKeyGenerator.Editor.Settings;
 using Sirenix.OdinInspector.Editor;
 using UnityEditor.Localization;
+using UnityEditor.Localization.UI;
 using UnityEngine.Localization;
 using UnityEngine.Localization.Metadata;
 using UnityEngine.Localization.Tables;
+using Object = UnityEngine.Object;
 
 namespace Dino.LocalizationKeyGenerator.Editor.Utility {
-    internal class PropertyEditor {
+    internal class PropertyEditor : IStringTableEditor {
         private static event Action<StringTableCollection, SharedTableData.SharedTableEntry> EntryAddedSystemEvent;
         private static event Action<SharedTableData.SharedTableEntry> EntryModifiedSystemEvent;
         
@@ -44,6 +48,48 @@ namespace Dino.LocalizationKeyGenerator.Editor.Utility {
         }
         
         #endregion
+
+        public IReadOnlyList<Object> Collections => LocalizationEditorSettings.GetStringTableCollections();
+        public Object Collection => GetTableCollection();
+        public IReadOnlyList<LocaleIdentifier> PreviewLocales => LocalizationKeyGeneratorSettings.Instance.PreviewLocales
+            .Where(locale => locale != default && IsLocalizationTableAvailable(locale)).ToArray();
+        public string EntryKey => GetSharedEntry()?.Key;
+        public string GetCollectionName(Object collection) => ((StringTableCollection)collection).TableCollectionName;
+        public void SetCollection(Object collection) => SetTableCollection((StringTableCollection)collection);
+        public void OpenCollection(Object collection) => LocalizationTablesWindow.ShowWindow((StringTableCollection)collection);
+        public bool ContainsKey(string key) => GetSharedData()?.Contains(key) == true;
+        public string GetText(LocaleIdentifier locale) => GetLocalizationTableEntry(GetLocalizationTable(locale))?.Value;
+        public bool IsSmart => PreviewLocales.All(locale => GetLocalizationTableEntry(GetLocalizationTable(locale))?.IsSmart != false);
+
+        public void SetSmart(bool value) {
+            foreach (var locale in PreviewLocales) {
+                var entry = GetLocalizationTableEntry(GetLocalizationTable(locale));
+                if (entry == null || entry.IsSmart == value) continue;
+                _undo.RegisterLocalizationTableChanges(entry.Table, "Toggle Smart String");
+                entry.IsSmart = value;
+            }
+        }
+
+        public void SetText(LocaleIdentifier locale, string key, string value) {
+            var table = GetLocalizationTable(locale);
+            var entry = GetLocalizationTableEntry(table) ?? CreateLocalizationTableEntry(table, key);
+            if (entry != null) SetLocalizationTableEntryValue(entry, value);
+        }
+
+        public void CreateEntry(string key) => CreateSharedEntry(key);
+        public void RenameEntry(string key) => RenameSharedEntry(key);
+        public void RemoveEntry() => RemoveSharedEntry();
+
+        public void AssignEntry(string key) {
+            if (key == null) SetSharedEntryReferenceEmpty();
+            else SetSharedEntryReference(GetSharedData().GetEntry(key));
+        }
+
+        public void DuplicateEntry(string key) {
+            var source = GetSharedEntry();
+            CreateSharedEntry(key);
+            CopySharedEntryValuesFrom(source);
+        }
         
         #region Public API
 
@@ -53,6 +99,7 @@ namespace Dino.LocalizationKeyGenerator.Editor.Utility {
 
         public StringTableCollection GetTableCollection() {
             var localizedString = GetLocalizedString();
+            if (localizedString == null) return null;
             var tableReference = localizedString.TableReference;
             if (tableReference.ReferenceType == TableReference.Type.Empty) return null;
             return LocalizationEditorSettings.GetStringTableCollections().FirstOrDefault(c => {

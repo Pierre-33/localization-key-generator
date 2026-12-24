@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 using System.Reflection;
 using Dino.LocalizationKeyGenerator.Editor.Settings;
@@ -8,13 +7,11 @@ using Dino.LocalizationKeyGenerator.Editor.Solvers;
 using Dino.LocalizationKeyGenerator.Editor.Utility;
 using Dino.LocalizationKeyGenerator.Ollama;
 using Sirenix.OdinInspector.Editor;
+using Sirenix.OdinInspector.Editor.Drawers;
 using Sirenix.Utilities.Editor;
 using UnityEditor;
-using UnityEditor.Localization;
-using UnityEditor.Localization.UI;
 using UnityEngine;
 using UnityEngine.Localization;
-using UnityEngine.Localization.Tables;
 
 namespace Dino.LocalizationKeyGenerator.Editor.UI {
     internal class AutoKeyUi {
@@ -26,14 +23,14 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
         private readonly InspectorProperty _property;
         private readonly AutoKeyAttribute _attribute;
         private readonly Styles _styles;
-        private readonly PropertyEditor _editor;
+        private readonly IStringTableEditor _editor;
 
-        private ReadOnlyCollection<StringTableCollection> _tableCollections;
-        private string[] _collectionLabels;
         private long _settingsVersionOnPrevKeySolverRun = -1;   
         private bool _displayRichText = false;     
         private AutoKeyUiMode _mode;
         private readonly Dictionary<string, LocaleControlData> _localeControlsData = new ();
+        private UnityEngine.Object _displayedCollection;
+        private string _displayedKey;
 
         private class LocaleControlData
         {
@@ -57,45 +54,33 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
             public void ClearRequest() {
                 state = State.None;
                 requestResult = null;
+                requestVersion++;
             }
+            public int requestVersion;
+            public string originalText;
             public Rect controlRect;
             public OllamaWrapper.RequestResult requestResult;
             public State state;
             public LocaleIdentifier locale;
             public string snippetToInsert;
-            public int instertIndex = -1;
+            public int snippetInsertIndex = -1;
             public int snippetDeleteCount = 0;
         }
 
         #region Initialization
 
-        public AutoKeyUi(InspectorProperty property, AutoKeyAttribute attr, PropertyEditor editor, Styles styles) {
+        public AutoKeyUi(InspectorProperty property, AutoKeyAttribute attr, IStringTableEditor editor, Styles styles) {
             _keySolver = new KeySolver();
             _property = property;
             _attribute = attr;
             _editor = editor;
             _styles = styles;
             InitializeModeTabs();
-            BindTableUpdates();
         }
 
         private void InitializeModeTabs() {
             _tabLabels = _tabLabels ?? Enum.GetNames(typeof(AutoKeyUiMode));
             _mode = _attribute.IsDefaultTabAuto ? AutoKeyUiMode.Auto : AutoKeyUiMode.Manual;
-        }
-
-        private void BindTableUpdates() {
-            if (_tableCollections != null) {
-                return;
-            }
-            UpdateTablesList();
-            LocalizationEditorSettings.EditorEvents.CollectionAdded += _ => UpdateTablesList();
-            LocalizationEditorSettings.EditorEvents.CollectionRemoved += _ => UpdateTablesList();
-        }
-
-        private void UpdateTablesList() {
-            _tableCollections = LocalizationEditorSettings.GetStringTableCollections();
-            _collectionLabels = _tableCollections.Select(c => c.TableCollectionName).Prepend("None").ToArray();
         }
 
         #endregion
@@ -126,116 +111,63 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
         }
 
         public void DrawText() {
-            var sharedEntry = _editor.GetSharedEntry();
-            
-            foreach (var locale in LocalizationKeyGeneratorSettings.Instance.PreviewLocales) {
-                if (locale == default || _editor.IsLocalizationTableAvailable(locale) == false) {
-                    continue;
-                }
-                
-                DrawLocale(locale, ref sharedEntry);
+            var collection = _editor.Collection;
+            var key = _editor.EntryKey;
+            if (collection != _displayedCollection || key != _displayedKey) {
+                _localeControlsData.Clear();
+                _displayedCollection = collection;
+                _displayedKey = key;
             }
+
+            foreach (var locale in _editor.PreviewLocales) DrawLocale(locale, key);
         }
 
         private void DrawTablePopup() {
-            var prevCollectionIndex = 0;
-            var collection = _editor.GetTableCollection();
-            if (collection != null) {
-                for (var i = 0; i < _tableCollections.Count; i++) {
-                    if (_tableCollections[i] != collection) continue;
-                    prevCollectionIndex = i + 1;
-                    break;
+            var collections = _editor.Collections.Where(item => item).ToArray();
+            var labels = collections.Select(_editor.GetCollectionName).Prepend("None").ToArray();
+            var collection = _editor.Collection;
+            var previousIndex = Array.IndexOf(collections, collection) + 1;
+            using (new EditorGUILayout.HorizontalScope()) {
+                GUILayout.Label("Table", _styles.LabelStyle, _styles.LabelOptions);
+                int selectedIndex;
+                BeginIgnoreIndent();
+                try {
+                    selectedIndex = EditorGUILayout.Popup(previousIndex, labels, _styles.FlexibleContentOptions);
+                } finally {
+                    EndIgnoreIndent();
                 }
+                if (selectedIndex != previousIndex) {
+                    _editor.SetCollection(selectedIndex == 0 ? null : collections[selectedIndex - 1]);
+                    GUIUtility.ExitGUI();
+                }
+                if (collection && GUILayout.Button(_styles.EditTableButton, _styles.ButtonStyle, _styles.SquareContentOptions))
+                    _editor.OpenCollection(collection);
             }
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("Table", _styles.LabelStyle, _styles.LabelOptions);
-            
-            BeginIgnoreIndent();
-            var newCollectionIndex = EditorGUILayout.Popup(prevCollectionIndex, _collectionLabels, _styles.FlexibleContentOptions);
-            EndIgnoreIndent();
-            
-            var newCollection = newCollectionIndex <= 0 ? default : _tableCollections[newCollectionIndex - 1];
-            if (newCollectionIndex != prevCollectionIndex) {
-                _editor.SetTableCollection(newCollection);
-                GUIUtility.ExitGUI();
-            }
-
-            if (newCollection != null && GUILayout.Button(_styles.EditTableButton, _styles.ButtonStyle, _styles.SquareContentOptions)) {
-                LocalizationTablesWindow.ShowWindow(newCollection);
-            }
-            EditorGUILayout.EndHorizontal();
         }
 
-        private bool ArePreviewLocalesSmart()
-        {
-            foreach (var locale in LocalizationKeyGeneratorSettings.Instance.PreviewLocales)
-            {
-                var table = _editor.GetLocalizationTable(locale);
-                var entry = _editor.GetSharedEntry() != null ? _editor.GetLocalizationTableEntry(table) : null;
-                if (entry != null)
-                {
-                    if (!entry.IsSmart)
-                        return false;
-                }
-            }
-            return true;
-        }
-
-        private bool CheckForBrackets()
-        {
-            foreach (var locale in LocalizationKeyGeneratorSettings.Instance.PreviewLocales)
-            {
-                var table = _editor.GetLocalizationTable(locale);
-                var entry = _editor.GetSharedEntry() != null ? _editor.GetLocalizationTableEntry(table) : null;
-                if (entry?.Value != null)
-                {
-                    if (entry.Value.Contains("{") && entry.Value.Contains("}"))
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
-        private void SetPreviewLocalesSmart(bool isSmart)
-        {
-            foreach (var locale in LocalizationKeyGeneratorSettings.Instance.PreviewLocales)
-            {
-                var table = _editor.GetLocalizationTable(locale);
-                var entry = _editor.GetSharedEntry() != null ? _editor.GetLocalizationTableEntry(table) : null;
-                if (entry != null) {
-                    entry.IsSmart = isSmart;
-                }
-                
-            }
-        }
+        private bool CheckForBrackets() => _editor.PreviewLocales.Select(_editor.GetText)
+            .Any(text => text != null && text.Contains("{") && text.Contains("}"));
 
         private void DrawKey() {
-            var sharedData = _editor.GetSharedData();
-
-            if (sharedData == null) {
-                return;
-            }
-            var sharedEntry = _editor.GetSharedEntry();
-            var hasEntry = sharedEntry != null;
-            var keyText = hasEntry ? sharedEntry.Key : "None";
+            if (!_editor.Collection) return;
+            var entryKey = _editor.EntryKey;
+            var hasEntry = entryKey != null;
+            var keyText = entryKey ?? "None";
 
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label(new GUIContent($"Key: {keyText}", tooltip: keyText), _styles.LabelStyle, _styles.LabelOptions);
 
             if (hasEntry == false && GUILayout.Button("Generate", _styles.ButtonStyle, _styles.FlexibleContentOptions)) {
-                if (TryCreateUniqueLocalizationKey(sharedData, _attribute.Format, oldKey: null, out var key)) {
-                    sharedEntry = _editor.CreateSharedEntry(key);
+                if (TryCreateUniqueLocalizationKey(oldKey: null, out var key)) {
+                    _editor.CreateEntry(key);
                 }
             }
 
             var findButtonContent = new GUIContent("Find", "Find existing key in table");
             if (hasEntry == false && GUILayout.Button(findButtonContent, _styles.ButtonStyle, _styles.FlexibleContentOptions)) {
                 if (TryCreateLocalizationKey(_attribute.Format, out var key)) {
-                    if (sharedData.Contains(key)) {
-                        sharedEntry = sharedData.GetEntry(key);
-                        _editor.SetSharedEntryReference(sharedEntry);
+                    if (_editor.ContainsKey(key)) {
+                        _editor.AssignEntry(key);
                     }
                     else {
                         Debug.Log($"Unable to find an existing entry with the key '{key}'");
@@ -244,8 +176,8 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
             }
 
             if (hasEntry && GUILayout.Button("Regenerate", _styles.ButtonStyle, _styles.FlexibleContentOptions)) {
-                if (TryCreateUniqueLocalizationKey(sharedData, _attribute.Format, sharedEntry.Key, out var key)) {
-                    _editor.RenameSharedEntry(key);
+                if (TryCreateUniqueLocalizationKey(entryKey, out var key)) {
+                    _editor.RenameEntry(key);
                 }
             }
 
@@ -261,7 +193,7 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
                 }
                 GUI.color = initialColor;
 
-                bool isSmart = ArePreviewLocalesSmart();
+                bool isSmart = _editor.IsSmart;
                 string smartButtonTooltip = "Toggle Smart String for all languages";
                 
                 if (isSmart) {
@@ -273,36 +205,22 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
                 }
                 
                 if (GUILayout.Button(new GUIContent("S", smartButtonTooltip), _styles.SquareContentOptions)) {                    
-                    SetPreviewLocalesSmart(!isSmart);
-                    GUIUtility.hotControl = 0;
-                    GUIUtility.keyboardControl = 0;
-                    GUIUtility.ExitGUI();
+                    _editor.SetSmart(!isSmart);
                 }
                 GUI.color = initialColor;
 
                 if (GUILayout.Button(new GUIContent("❐", "Duplicate table entry"), _styles.SquareContentOptions)) {
-                    if (TryCreateUniqueLocalizationKey(sharedData, _attribute.Format, sharedEntry.Key, out var key)) {
-                        _editor.CreateSharedEntry(key);
-                        _editor.CopySharedEntryValuesFrom(sharedEntry);
+                    if (TryCreateUniqueLocalizationKey(oldKey: null, out var key)) {
+                        _editor.DuplicateEntry(key);
                     }
-                    
-                    GUIUtility.hotControl = 0;
-                    GUIUtility.keyboardControl = 0;
-                    GUIUtility.ExitGUI();
                 }
                 
                 if (GUILayout.Button(new GUIContent("○", "Set reference empty"), _styles.SquareContentOptions)) {
-                    _editor.SetSharedEntryReferenceEmpty();
-                    GUIUtility.hotControl = 0;
-                    GUIUtility.keyboardControl = 0;
-                    GUIUtility.ExitGUI();
+                    _editor.AssignEntry(null);
                 }
 
                 if (GUILayout.Button(new GUIContent("✕", "Remove table entry"), _styles.SquareContentOptions)) {
-                    _editor.RemoveSharedEntry();
-                    GUIUtility.hotControl = 0;
-                    GUIUtility.keyboardControl = 0;
-                    GUIUtility.ExitGUI();
+                    _editor.RemoveEntry();
                 }
             }
             else {
@@ -314,7 +232,7 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
             EditorGUILayout.EndHorizontal();
         }
 
-        string HightlightTextDifference(string oldText, string newText) 
+        string HighlightTextDifference(string oldText, string newText)
         {
             // Compute the LCS table
             int[,] lcs = new int[oldText.Length + 1, newText.Length + 1];
@@ -405,15 +323,7 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
             return result.ToString();
         }
 
-        private void DrawLocale(LocaleIdentifier locale, ref SharedTableData.SharedTableEntry sharedEntry) {
-            var table = _editor.GetLocalizationTable(locale);
-            var entry = sharedEntry != null ? _editor.GetLocalizationTableEntry(table) : null;
-
-            
-            if (table == null) {
-                return;
-            }
-
+        private void DrawLocale(LocaleIdentifier locale, string key) {
             var textControlName = GetTextControlName(locale);
             // Create a new control data if needed
             if (_localeControlsData.TryGetValue(textControlName, out LocaleControlData controlData) == false)
@@ -422,22 +332,25 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
                 _localeControlsData.Add(textControlName, controlData);
             }
 
+            HandleMenuClick(controlData);
             EditorGUI.BeginChangeCheck();
             BeginVerticalContentSizeFitter();
             
             GUI.SetNextControlName(textControlName);
 
-            var oldText = entry?.Value ?? string.Empty;
+            var originalText = _editor.GetText(locale) ?? string.Empty;
+            var oldText = originalText;
 
             bool forceApplyChange = false;
-            bool hightlightDifference = false;
+            bool highlightDifference = false;
             if (controlData.HasPendingRequest()) {
                 if (controlData.requestResult != null) {
-                    if (controlData.requestResult.success && controlData.state == LocaleControlData.State.SpellChecking)
+                    if (controlData.requestResult.success && !string.IsNullOrEmpty(controlData.requestResult.result) &&
+                        controlData.state == LocaleControlData.State.SpellChecking)
                     {
                         // Highlight the difference between the old and new text
-                        oldText = HightlightTextDifference(oldText, controlData.requestResult.result);
-                        hightlightDifference = true;
+                        oldText = HighlightTextDifference(oldText, controlData.requestResult.result);
+                        highlightDifference = true;
                     }
                     else
                     {
@@ -447,22 +360,27 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
                 else {
                     oldText = controlData.GetStateString();
                 }
-            } else if (controlData.snippetToInsert != null) {
+            } else if (controlData.snippetToInsert != null && originalText == controlData.originalText) {
                 //Insert snippet at cursor position, replacing selection if any
                 if (controlData.snippetDeleteCount > 0)
-                    oldText = oldText.Remove(controlData.instertIndex, controlData.snippetDeleteCount);
-                oldText = oldText.Insert(controlData.instertIndex, controlData.snippetToInsert);
+                    oldText = oldText.Remove(controlData.snippetInsertIndex, controlData.snippetDeleteCount);
+                oldText = oldText.Insert(controlData.snippetInsertIndex, controlData.snippetToInsert);
                 forceApplyChange = true;
             }
             controlData.snippetToInsert = null;
-            controlData.instertIndex = -1;
+            controlData.snippetInsertIndex = -1;
             controlData.snippetDeleteCount = 0;
 
             bool isReadOnly = controlData.HasPendingRequest();
 
-            GUI.enabled = !isReadOnly;
-            var newText = EditorGUILayout.TextArea(oldText, (_displayRichText || hightlightDifference) ? _styles.RichTextStyle : _styles.TextStyle, _styles.TextOptions);
-            GUI.enabled = true;
+            string newText;
+            using (new EditorGUI.DisabledScope(isReadOnly))
+                newText = EditorGUILayout.TextArea(oldText, (_displayRichText || highlightDifference) ? _styles.RichTextStyle : _styles.TextStyle, _styles.TextOptions);
+
+            var textRect = GUILayoutUtility.GetLastRect();
+            if (Event.current.type == EventType.Repaint) controlData.controlRect = textRect;
+            var isTextSelected = GUI.GetNameOfFocusedControl() == textControlName;
+            EditorGUI.LabelField(textRect, locale.Code, isTextSelected ? _styles.SelectedLocaleMarkerStyle : _styles.NormalLocaleMarkerStyle);
 
             if (controlData.HasPendingRequest()) {
                 GUILayout.BeginHorizontal(); 
@@ -470,48 +388,27 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
                 if (GUILayout.Button("Cancel",GUILayout.Width(75))) {
                     controlData.ClearRequest();                    
                 }
-                GUI.enabled = controlData.requestResult != null && controlData.requestResult.success;
-                if (GUILayout.Button("Accept",GUILayout.Width(75))) {
-                    newText = controlData.requestResult.result; // we need to reapply the result to remove potential formating introduced by HightlightTextDifference
-                    controlData.ClearRequest();                     
-                    forceApplyChange = true;
+                bool canAccept = controlData.requestResult?.success == true &&
+                    !string.IsNullOrWhiteSpace(controlData.requestResult.result) && originalText == controlData.originalText;
+                using (new EditorGUI.DisabledScope(!canAccept)) {
+                    if (GUILayout.Button("Accept",GUILayout.Width(75))) {
+                        newText = controlData.requestResult.result;
+                        controlData.ClearRequest();
+                        forceApplyChange = true;
+                    }
                 }
-                GUI.enabled = true;
                 GUILayout.EndHorizontal();                
             }
 
             EndVerticalContentSizeFitter();
 
-            var isTextSelected = GUI.GetNameOfFocusedControl() == textControlName;
-            var textRect = GUILayoutUtility.GetLastRect();
-            if (Event.current.type == EventType.Repaint) {
-                controlData.controlRect = textRect;
-            }
-            EditorGUI.LabelField(textRect, locale.Code, isTextSelected ? _styles.SelectedLocaleMarkerStyle : _styles.NormalLocaleMarkerStyle);
-
-            if ((isReadOnly || EditorGUI.EndChangeCheck() == false) && !forceApplyChange) {
-                return;
-            }
-
-            if (entry != null) {
-                _editor.SetLocalizationTableEntryValue(entry, newText);
-                return;
-            }
-
-            if (sharedEntry != null) {
-                entry = _editor.CreateLocalizationTableEntry(table, sharedEntry.Key);
-            }
-            else {
-                if (TryCreateUniqueLocalizationKey(table.SharedData, _attribute.Format, oldKey: null, key: out var key) == false) {
-                    return;
-                }
-
-                entry = _editor.CreateLocalizationTableEntry(table, key);
-            }
-
-            _editor.SetLocalizationTableEntryValue(entry, newText);
+            bool edited = EditorGUI.EndChangeCheck();
+            if (!(forceApplyChange || (!isReadOnly && edited)) || newText == originalText) return;
+            bool createEntry = key == null;
+            if (createEntry && !TryCreateUniqueLocalizationKey(oldKey: null, out key)) return;
+            _editor.SetText(locale, key, newText);
             
-            GUIUtility.ExitGUI();
+            if (createEntry) GUIUtility.ExitGUI();
         }
 
         private string GetTextControlName(LocaleIdentifier locale) {
@@ -521,102 +418,85 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
         #endregion
 
         #region Context menu
-        private void OnOllamaRequestComplete(string controlName, OllamaWrapper.RequestResult result) {
-            _localeControlsData[controlName].requestResult = result;
-
-            // Repaint all open Inspector windows, this a little overkill but i don't know how to find my window
-            var inspectorWindows = Resources.FindObjectsOfTypeAll<EditorWindow>();                
-            foreach (var window in inspectorWindows) {
-                window.Repaint();
+        private void HandleMenuClick(LocaleControlData control) {
+            var evt = Event.current;
+            var rect = control.controlRect;
+            if (!rect.Contains(evt.mousePosition)) return;
+            var badge = new Rect(rect.xMax - 26, rect.y, 26, EditorGUIUtility.singleLineHeight);
+            bool badgeClick = evt.type == EventType.MouseDown && evt.button == 0 && !evt.control &&
+                badge.Contains(evt.mousePosition) && !control.HasPendingRequest();
+            // TextArea can consume context clicks that Odin did not handle first.
+            if (evt.type == EventType.ContextClick || (evt.type == EventType.MouseDown && evt.button == 1) || badgeClick) {
+                var menu = PropertyContextMenuDrawer.FillUnityContextMenu(_property, new GenericMenu());
+                _property.PopulateGenericMenu(menu);
+                menu.ShowAsContext();
+                evt.Use();
             }
         }
 
-        public void PopulateGenericMenu(InspectorProperty property, GenericMenu genericMenu)
-        {
-            var sharedEntry = _editor.GetSharedEntry();
+        public void PopulateGenericMenu(GenericMenu menu) {
+            if (_mode != AutoKeyUiMode.Auto || Event.current == null || _editor.Collection != _displayedCollection ||
+                _editor.EntryKey != _displayedKey) return;
+            var control = _localeControlsData.Values.FirstOrDefault(row => row.controlRect.Contains(Event.current.mousePosition));
+            var locales = _editor.PreviewLocales;
+            if (control == null || control.HasPendingRequest() || !locales.Contains(control.locale)) return;
 
-            void TranslateAll(LocaleControlData controlData) {
-                var table = _editor.GetLocalizationTable(controlData.locale);
-                var entry = sharedEntry != null ? _editor.GetLocalizationTableEntry(table) : null;
+            var text = _editor.GetText(control.locale) ?? string.Empty;
+            var targets = locales.Where(locale => locale != control.locale).ToArray();
+            if (menu.GetItemCount() > 0) menu.AddSeparator("");
+            var translate = new GUIContent("Translate in other languages");
+            var spellCheck = new GUIContent("Spell Check");
+            if (string.IsNullOrWhiteSpace(text) || targets.Length == 0) menu.AddDisabledItem(translate);
+            else menu.AddItem(translate, false, () => {
+                foreach (var locale in targets) RequestSuggestion(control.locale, locale, text);
+            });
+            if (string.IsNullOrWhiteSpace(text)) menu.AddDisabledItem(spellCheck);
+            else menu.AddItem(spellCheck, false, () => RequestSuggestion(control.locale, control.locale, text));
+            AddSnippets(menu, control, text);
+        }
 
-                if (entry != null) {
-                    foreach (var otherlocale in LocalizationKeyGeneratorSettings.Instance.PreviewLocales) {
-                        if (otherlocale == default || _editor.IsLocalizationTableAvailable(otherlocale) == false) {
-                            continue;
-                        }
-                        if (otherlocale == controlData.locale) {
-                            continue;
-                        }
-                        var controlName = GetTextControlName(otherlocale);
-                        _localeControlsData[controlName].state = LocaleControlData.State.Translating;
-                        OllamaWrapper.RequestTranslation(entry.Value,controlData.locale,otherlocale,(result) => OnOllamaRequestComplete(controlName, result)); 
-                    }
-                }
+        private void RequestSuggestion(LocaleIdentifier source, LocaleIdentifier target, string text) {
+            if (!_localeControlsData.TryGetValue(GetTextControlName(target), out var control)) return;
+            control.ClearRequest();
+            var version = control.requestVersion;
+            control.originalText = _editor.GetText(target) ?? string.Empty;
+            bool spellCheck = source == target;
+            control.state = spellCheck ? LocaleControlData.State.SpellChecking : LocaleControlData.State.Translating;
+            void Complete(OllamaWrapper.RequestResult result) {
+                if (control.requestVersion != version) return;
+                control.requestResult = result;
+                GUIHelper.RequestRepaint();
             }
+            if (spellCheck) OllamaWrapper.RequestSpellCheck(text, source, Complete);
+            else OllamaWrapper.RequestTranslation(text, source, target, Complete);
+        }
 
-            void SpellCheck(LocaleControlData controlData) {
-                var table = _editor.GetLocalizationTable(controlData.locale);
-                var entry = sharedEntry != null ? _editor.GetLocalizationTableEntry(table) : null;
-
-                if (entry != null) {
-                    var controlName = GetTextControlName(controlData.locale);
-                    controlData.state = LocaleControlData.State.SpellChecking;
-                    OllamaWrapper.RequestSpellCheck(entry.Value,controlData.locale,(result) => OnOllamaRequestComplete(controlName, result)); 
+        private void AddSnippets(GenericMenu menu, LocaleControlData control, string text) {
+            var names = _attribute.SnippetsCollections;
+            if (names == null || names.Length == 0) return;
+            var editor = typeof(EditorGUI).GetField("activeEditor", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) as TextEditor;
+            bool hasSelection = editor != null && control.controlRect.Contains(editor.position.position) && editor.text == text;
+            int cursor = hasSelection ? Mathf.Clamp(editor.cursorIndex, 0, text.Length) : text.Length;
+            int anchor = hasSelection ? Mathf.Clamp(editor.selectIndex, 0, text.Length) : cursor;
+            menu.AddSeparator("");
+            foreach (var name in names) {
+                var collection = LocalizationKeyGeneratorSettings.Instance.GetSnippetsCollection(name);
+                if (collection == null) {
+                    menu.AddDisabledItem(new GUIContent($"Missing Snippets Collection: {name}"));
+                    continue;
                 }
-            }
-
-            void InsertSnippet(LocaleControlData controlData, string snippet, TextEditor textEditor){
-                string selectedText = textEditor.SelectedText ?? "";
-                int start = Math.Min(textEditor.cursorIndex, textEditor.selectIndex);
-                int end = Math.Max(textEditor.cursorIndex, textEditor.selectIndex);
-                if (snippet.Contains("@")) {
-                    controlData.snippetToInsert = snippet.Replace("@", selectedText);
-                    controlData.instertIndex = start;
-                    controlData.snippetDeleteCount = end - start;
-                } else {
-                    controlData.snippetToInsert = snippet;
-                    controlData.instertIndex = textEditor.cursorIndex;
-                    controlData.snippetDeleteCount = 0;
-                }
-            }
-
-            var mousePosition = Event.current.mousePosition;
-
-            foreach (var kvp in _localeControlsData) {
-                if (kvp.Value.controlRect.Contains(mousePosition)) {
-                    if (!kvp.Value.HasPendingRequest()) {
-                        genericMenu.AddSeparator("");
-                        genericMenu.AddItem(new GUIContent("Translate in other languages"), false, () => TranslateAll(kvp.Value));
-                        genericMenu.AddItem(new GUIContent("Spell Check"), false, () => SpellCheck(kvp.Value));
-
-                        if (_attribute.SnippetsCollections != null && _attribute.SnippetsCollections.Length > 0) {
-                            // You can't get the TextEditor from the EditorGUILayout.TextArea with GUIUtility.GetStateObject like you would in GUILayout.TextArea
-                            // So we need to use reflection to get the TextEditor from the EditorGUI
-                            // https://discussions.unity.com/t/custom-editor-want-features-from-guilayout-textarea-and-editorguilayout-textarea/859550
-                            var editor = typeof(EditorGUI).GetField("activeEditor", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) as TextEditor;
-                            if (editor != null && kvp.Value.controlRect.Contains(new Vector2(editor.position.x, editor.position.y))) {
-                                if (_attribute.SnippetsCollections != null) {
-                                    genericMenu.AddSeparator("");
-
-                                    foreach (string snippetCollectionName in _attribute.SnippetsCollections) {
-                                        var collection = LocalizationKeyGeneratorSettings.Instance.GetSnippetsCollection(snippetCollectionName);
-                                        if (collection != null) {
-                                            foreach (var snippet in collection.snippets) {
-                                                string displayName = !string.IsNullOrEmpty(snippet.displayName) ? snippet.displayName : snippet.snippet;
-                                                string menuPath = collection.subMenu ? $"{snippetCollectionName}/Paste: {displayName}" : $"Paste: {displayName}";
-                                                genericMenu.AddItem(new GUIContent(menuPath), false, () => InsertSnippet(kvp.Value, snippet.snippet, editor));
-                                            }
-                                        }
-                                        else {
-                                            genericMenu.AddItem(new GUIContent($"Missing Snippets Collection: {snippetCollectionName}"), false, null);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        
-                    }
-                    break;
+                foreach (var snippet in collection.snippets) {
+                    string label = string.IsNullOrEmpty(snippet.displayName) ? snippet.snippet : snippet.displayName;
+                    string path = collection.subMenu ? $"{name}/Paste: {label}" : $"Paste: {label}";
+                    menu.AddItem(new GUIContent(path), false, () => {
+                        bool wrapsSelection = snippet.snippet.Contains("@");
+                        int start = Math.Min(cursor, anchor);
+                        int length = Math.Abs(cursor - anchor);
+                        control.originalText = text;
+                        control.snippetInsertIndex = wrapsSelection ? start : cursor;
+                        control.snippetDeleteCount = wrapsSelection ? length : 0;
+                        control.snippetToInsert = wrapsSelection ? snippet.snippet.Replace("@", text.Substring(start, length)) : snippet.snippet;
+                    });
                 }
             }
         }
@@ -645,14 +525,9 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
             return _keySolver.TryCreateKey(_property, keyFormat, out key);
         }
 
-        private bool TryCreateUniqueLocalizationKey(SharedTableData sharedData, string keyFormat, string oldKey, out string key) {
-            if (sharedData == null) {
-                key = null;
-                return false;
-            }
-            
+        private bool TryCreateUniqueLocalizationKey(string oldKey, out string key) {
             _settingsVersionOnPrevKeySolverRun = LocalizationKeyGeneratorSettings.Instance.Version;
-            return _keySolver.TryCreateUniqueKey(_property, keyFormat, sharedData, oldKey, out key);
+            return _keySolver.TryCreateUniqueKey(_property, _attribute.Format, _editor.ContainsKey, oldKey, out key);
         }
 
         #endregion

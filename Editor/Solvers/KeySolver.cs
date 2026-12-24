@@ -2,7 +2,6 @@ using System;
 using System.Text.RegularExpressions;
 using Dino.LocalizationKeyGenerator.Editor.Settings;
 using Sirenix.OdinInspector.Editor;
-using UnityEngine.Localization.Tables;
 
 namespace Dino.LocalizationKeyGenerator.Editor.Solvers {
     internal class KeySolver {
@@ -12,21 +11,8 @@ namespace Dino.LocalizationKeyGenerator.Editor.Solvers {
         private readonly SolverImpl _solver = new SolverImpl();
         private readonly Regex _indexParameterFilter = new Regex(@"\{\s*index[\s\:\}]");
 
-        public KeySolver() {
-            UpdateSolverSettings();
-            LocalizationKeyGeneratorSettings.Instance.Changed += UpdateSolverSettings;
-        }
-
-        private void UpdateSolverSettings() {
-            _solver.DefaultStringFormat = LocalizationKeyGeneratorSettings.Instance.DefaultKeyStringFormat;
-        }
-
         public bool TryCreateKey(InspectorProperty property, string format, out string key) {
             return TryCreateKeyCore(property, format, keyExists: null, oldKey: null, out key);
-        }
-
-        public bool TryCreateUniqueKey(InspectorProperty property, string format, SharedTableData sharedData, string oldKey, out string key) {
-            return TryCreateKeyCore(property, format, sharedData == null ? null : new Func<string, bool>(sharedData.Contains), oldKey, out key);
         }
 
         public bool TryCreateUniqueKey(InspectorProperty property, string format, Func<string, bool> keyExists, string oldKey, out string key) {
@@ -41,6 +27,7 @@ namespace Dino.LocalizationKeyGenerator.Editor.Solvers {
 
         private bool TryCreateKeyCore(InspectorProperty property, string format, Func<string, bool> keyExists, string oldKey, out string key) {
             key = null;
+            _solver.DefaultStringFormat = LocalizationKeyGeneratorSettings.Instance.DefaultKeyStringFormat;
             _solver.ClearErrors();
 
             if (_solver.TryResolveFormat(property, format, out var resolvedFormat) == false) {

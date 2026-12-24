@@ -12,36 +12,30 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
         private readonly Styles _styles;
         private readonly AutoKeyUi _autoKeyUi;
         private readonly AutoCommentUi _autoCommentUi;
+        private bool _visible;
         
-        public FullLayout(InspectorProperty property, AutoKeyAttribute key, AutoCommentAttribute comment, 
-                                       PropertyEditor editor, Styles styles, Action<GUIContent> defaultDrawer) {
+        public FullLayout(InspectorProperty property, AutoKeyAttribute key, IStringTableEditor editor,
+                          Styles styles, Action<GUIContent> defaultDrawer, AutoCommentUi commentUi = null) {
             _property = property;
             _defaultDrawer = defaultDrawer;
             _styles = styles;
 
-            if (key != null) {
-                _autoKeyUi = new AutoKeyUi(property, key, editor, styles);
-            }
-
-            if (comment != null) {
-                _autoCommentUi = new AutoCommentUi(property, comment, editor, styles);
-                editor.EntryAdded += _autoCommentUi.GenerateComment;
-            }
+            _autoKeyUi = new AutoKeyUi(property, key, editor, styles);
+            _autoCommentUi = commentUi;
         }
         
         public void Draw(GUIContent label) {
-            if (BeginFoldout(label) == false) {
-                EndFoldout();
-                return;
-            }
-            
-            Update();
-            
-            _autoKeyUi.DrawModeSelector(out var mode);
-            BeginBox();
-
-            switch (mode) {
-                case AutoKeyUiMode.Auto:
+            _visible = BeginFoldout(label);
+            try {
+                if (!_visible) return;
+                Update();
+                _autoKeyUi.DrawModeSelector(out var mode);
+                BeginBox();
+                try {
+                    if (mode == AutoKeyUiMode.Manual) {
+                        _defaultDrawer?.Invoke(GUIContent.none);
+                        return;
+                    }
                     if (GUI.enabled) {
                         _autoKeyUi.DrawErrors();
                         _autoCommentUi?.DrawErrors();
@@ -49,17 +43,16 @@ namespace Dino.LocalizationKeyGenerator.Editor.UI {
                     _autoKeyUi.DrawKeySelector();
                     _autoCommentUi?.DrawComment();
                     _autoKeyUi.DrawText();
-                    break;
-                case AutoKeyUiMode.Manual:
-                    _defaultDrawer?.Invoke(GUIContent.none);
-                    break;
+                } finally {
+                    EndBox();
+                }
+            } finally {
+                EndFoldout();
             }
-            EndBox();
-            EndFoldout();
         }
 
         public void PopulateGenericMenu(InspectorProperty property, GenericMenu genericMenu) {
-            _autoKeyUi.PopulateGenericMenu(property, genericMenu);
+            if (_visible) _autoKeyUi.PopulateGenericMenu(genericMenu);
         }
 
         private void Update() {

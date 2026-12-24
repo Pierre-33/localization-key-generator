@@ -37,7 +37,7 @@ public class InventoryItem : ScriptableObject {
 
 ![](/Documentation~/images/AutoKey.png)
 
-In the inspector window, you will see a simplified drawer for your LocalizedString. Select a localization table and press `Generate` to create a new entry, or press `Find` to attach an existing entry matching the format. In the legacy drawer, you can also start typing localized text to generate an entry.
+In the inspector window, you will see a simplified drawer for your LocalizedString. Select a localization table and press `Generate` or start typing localized text to create a new entry. Press `Find` to attach an existing entry matching the format.
 
 Press `Regenerate` to change the key for the current entry. Press `✕` to remove current entry from localization table, `◯` to set entry reference empty without removing current entry from the table or `❐` to duplicate current entry with a new key.
 
