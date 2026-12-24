@@ -5,6 +5,8 @@ Localization Key Generator
 This package provides a set of attributes to generate localization keys and comments from code.
 It requires [Unity Localization](https://docs.unity3d.com/Packages/com.unity.localization@1.0/manual/Installation.html) and [Odin Inspector](https://odininspector.com/) to work.
 
+On Unity 6.7 and later, `[AutoKey]` also supports the built-in Localization Runtime (`Unity.Localization.LocalizedString`) with an Odin version that supports UI Toolkit drawers. Auto mode uses native resource table collections, the configured preview locales, and the same key formats, snippets, and Ollama settings. If no preview locales are configured, it displays all languages in the selected collection. Use Manual mode to edit native options such as local variables. The legacy package remains a dependency for legacy drawers and settings; `AutoComment` applies to legacy strings.
+
 ## Setup
 ### Installation
 Find the manifest.json file in the Packages folder of your project and add the following line to `dependencies` field:
@@ -35,7 +37,7 @@ public class InventoryItem : ScriptableObject {
 
 ![](/Documentation~/images/AutoKey.png)
 
-In the inspector window, you will see a simplified drawer for your LocalizedString. Select localization table and press `Generate` or just start typing localized text into a text field to generate key and create a new localization table entry. Or press `Find` to generate a key and use it to search for an existing table entry.
+In the inspector window, you will see a simplified drawer for your LocalizedString. Select a localization table and press `Generate` to create a new entry, or press `Find` to attach an existing entry matching the format. In the legacy drawer, you can also start typing localized text to generate an entry.
 
 Press `Regenerate` to change the key for the current entry. Press `✕` to remove current entry from localization table, `◯` to set entry reference empty without removing current entry from the table or `❐` to duplicate current entry with a new key.
 
